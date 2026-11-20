@@ -203,7 +203,9 @@
                                 <a class="btn btn-sm btn-outline-primary" href="{% url 'olympiad_result_view' olympiad_id=olympiad.id %}">Дүн харах</a>
                             {% endif %}
                             {% if request.user.is_staff %}
+                                {% if round != 5 and round != 6 and round != 7 %}
                                 <a class="btn btn-sm btn-outline-primary" href="{% url 'olympiad_province_summary' olympiad_id=olympiad.id %}" target="_blank">Аймгийн хураангуй</a>
+                                {% endif %}
                                 <a href="{% url 'admin:olympiad_olympiad_change' olympiad.id %}" target="_blank"><i class="fas fa-edit text-secondary"></i></a>
                             {% endif %}
                         </td>
