@@ -5,6 +5,7 @@
   python manage.py match_placeholders                          # бүгд → match_placeholders_YYYYMMDD.csv
   python manage.py match_placeholders --out /tmp/m.csv --source mmo60
   python manage.py match_placeholders --sample-b 100 --seed 1  # + B-ийн 100 санамсаргүй хос (гар шалгалтад)
+  python manage.py match_placeholders --sample-b 70 --sample-exclude old_B_sample.csv  # нэмэлт түүвэр
 
 Ангиллын тодорхойлолт: accounts/placeholder_matching.py.
 """
@@ -50,6 +51,9 @@ class Command(BaseCommand):
         parser.add_argument('--sample-b', type=int, default=0, metavar='N',
                             help='B ангиллаас N санамсаргүй хосыг тусдаа CSV-д гаргах (#185 гар шалгалт)')
         parser.add_argument('--seed', type=int, default=None, help='Санамсаргүй түүврийн seed')
+        parser.add_argument('--sample-exclude', action='append', default=[], metavar='CSV',
+                            help='Өмнө шалгасан түүвэр (ph_id баганатай CSV) — эдгээрийг шинэ түүврээс хасна; '
+                                 'олон удаа өгч болно')
 
     def handle(self, *args, **opts):
         today = timezone.localdate()
@@ -90,6 +94,11 @@ class Command(BaseCommand):
 
         if opts['sample_b']:
             b_rows = [r for r in rows if r['category'] == 'B']
+            if opts['sample_exclude']:
+                checked = self._read_ph_ids(opts['sample_exclude'])
+                before = len(b_rows)
+                b_rows = [r for r in b_rows if r['ph_id'] not in checked]
+                self.stdout.write(f'B-ийн {before - len(b_rows)} мөрийг өмнө шалгасан тул түүврээс хаслаа.')
             n = min(opts['sample_b'], len(b_rows))
             if n < opts['sample_b']:
                 self.stdout.write(self.style.WARNING(f'B ангилалд ердөө {len(b_rows)} мөр байна.'))
@@ -171,6 +180,16 @@ class Command(BaseCommand):
                 'real_last_login': r.last_login.isoformat(timespec='minutes') if r.last_login else '',
             })
         return row
+
+    def _read_ph_ids(self, paths):
+        ids = set()
+        for path in paths:
+            try:
+                with open(path, encoding='utf-8-sig', newline='') as f:
+                    ids.update(int(r['ph_id']) for r in csv.DictReader(f) if (r.get('ph_id') or '').strip())
+            except (OSError, KeyError, ValueError) as e:
+                raise CommandError(f'{path}: ph_id уншиж чадсангүй ({e})')
+        return ids
 
     def _write(self, path, columns, rows):
         try:

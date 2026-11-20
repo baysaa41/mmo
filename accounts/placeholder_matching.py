@@ -3,7 +3,8 @@
 
 Зөвхөн УНШИНА. Ангилал:
   A — reg_num (нормчилсон) яг нэг бодит хэрэглэгчтэй таарсан, нэр нийцтэй, зөрчилгүй, анги/он зөрөөгүй.
-  B — нэр + овог + сургууль яг нэг бодит хэрэглэгчтэй таарсан, зөрчилгүй, анги/он зөрөөгүй.
+  B — нэр + БҮТЭН овог + сургууль яг нэг бодит хэрэглэгчтэй таарсан, зөрчилгүй, анги/он зөрөөгүй.
+      (Зөвхөн овгийн эхний үсэг таарвал C «овгийн_үсэг».)
   C — нэр дэвшигч бий ч автоматаар шийдэхгүй (олон нэр дэвшигч, fuzzy, овог дутуу, зөрчил, анги зөрсөн...).
   D — нэр дэвшигч олдоогүй.
 
@@ -162,7 +163,11 @@ class Matcher:
         same_first = [r for r in self.by_school_first.get((ph.school_id, ph.first), []) if r.id != ph.id]
         exact = [r for r in same_first if last_compatible(ph.last, r.last)]
         if len(exact) == 1:
-            return self._finish('B', 'нэр_овог_сургууль', ph, exact, exact[0])
+            r = exact[0]
+            # Зөвхөн овгийн эхний үсэг таарсан нь нотолгоо биш (#185 гар шалгалт: 17-оос 9 буруу) — C
+            if len(ph.last) == 1 or len(r.last) == 1:
+                return self._finish('C', 'овгийн_үсэг', ph, exact, r)
+            return self._finish('B', 'нэр_овог_сургууль', ph, exact, r)
         if len(exact) > 1:
             return Match('C', 'олон_нэр_дэвшигч', ph, exact)
         unknown_last = [r for r in same_first if last_compatible(ph.last, r.last) is None]
