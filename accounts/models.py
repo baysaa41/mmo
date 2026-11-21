@@ -540,3 +540,32 @@ class UserMergeRequest(models.Model):
             self.merge_error = str(e)
             self.save()
             return False, f"Алдаа: {str(e)}"
+
+class PlaceholderMerge(models.Model):
+    """
+    Системийн түр бүртгэлийн дүнг бодит хэрэглэгч рүү шилжүүлсэн лог (mmo-system-accounts, 7 хоног 3).
+    Placeholder-ийг устгахгүй, идэвхгүй болгоно; `moved`-д шилжүүлсэн ID-ууд тул нэг командаар буцаана.
+    """
+    batch = models.CharField(max_length=40, db_index=True, verbose_name='Багц')
+    placeholder = models.ForeignKey(User, related_name='placeholder_merges_from', on_delete=models.PROTECT)
+    real = models.ForeignKey(User, related_name='placeholder_merges_to', on_delete=models.PROTECT)
+    category = models.CharField(max_length=1, verbose_name='Ангилал (A/B)')
+    reason = models.CharField(max_length=100, blank=True, default='')
+    # {"Result": [id, ...], "Award": [...], "ScoreSheet": [...]}
+    moved = models.JSONField(default=dict)
+    olympiad_ids = models.JSONField(default=list)
+    placeholder_was_active = models.BooleanField(default=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+    rolled_back_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        verbose_name = 'Түр бүртгэлийн нэгтгэл'
+        verbose_name_plural = 'Түр бүртгэлийн нэгтгэлүүд'
+        constraints = [
+            # Нэг placeholder-ийг зэрэг хоёр удаа нэгтгэхгүй (буцаасны дараа дахин болно)
+            models.UniqueConstraint(fields=['placeholder'], condition=models.Q(rolled_back_at__isnull=True),
+                                    name='uniq_active_placeholder_merge'),
+        ]
+
+    def __str__(self):
+        return f'{self.batch}: {self.placeholder_id} → {self.real_id}'
