@@ -48,7 +48,7 @@
                                             </a>
                                         {% endif %}
                                     </div>
-                                    {{ s.content|latex|linebreaksbr }}
+                                    {% autoescape off %}{{ s.content|latex|linebreaksbr }}{% endautoescape %}
                                 </div>
                             {% endfor %}
                         {% endif %}
