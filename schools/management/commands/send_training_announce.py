@@ -16,16 +16,17 @@ C, D ангиллын (Round2_Olympiad_287/288), ӨӨРИЙН имэйлтэй (
   python manage.py send_training_announce --test-email baysa.edu@gmail.com
   python manage.py send_training_announce --segment interested --send
 
---provinces: аймаг/дүүргийн мэргэжилтнүүдэд (province_admins: contact_person, registrar, Province_X_Managers)
-аймаг тус бүрийн C, D-д эрх авсан сурагчдын тоотой нэг богино зар, «сургуулиудаа түгээнэ үү» хүсэлттэй.
-Лог: logs/training_province_*.csv.
-  python manage.py send_training_announce --provinces [--test-email ...|--send]
+--provinces: аймаг/дүүргийн мэргэжилтнүүдэд (province_admins) аймгийн C/D тоо, сургуулийн багцын үнэ,
+«сургуулиудад түгээнэ үү» хүсэлттэй. Лог: logs/training_province_*.csv.
+--schools: сургуулийн удирдлагад (School.manager; хүрэхгүй бол бүртгэгч багш) эрх авсан сурагчдын нэрс,
+бусад сурагчдад нээлттэй, багцын үнэ (5+ 40 000₮, 10+ 35 000₮), жагсаалт → нэхэмжлэх → элсүүлэх. Лог: logs/training_school_*.csv.
+  python manage.py send_training_announce --provinces|--schools [--test-email ...|--send]
 """
 import csv
 import glob
 import os
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import datetime
 
 from django.conf import settings
@@ -42,7 +43,8 @@ from schools import round1_links as links
 from schools.campaign_blacklist import campaign_blocked_emails
 from schools.management.commands.send_round1_info import display_name
 from accounts.models import Province
-from schools.moderator import blocked_emails, norm_email, province_admins
+from schools.models import School
+from schools.moderator import blocked_emails, email_problem, norm_email, province_admins
 
 FROM_EMAIL = 'baysa@mmo.mn'
 SUBJECT = 'Аймаг, дүүргийн олимпиадад бэлтгэх сургалт'
@@ -67,6 +69,7 @@ BODY = """Сайн байна уу, {name}!
 - Багш: Б. Батбаясгалан (Математикийн олимпиадын хороо), С. Манлай (2026 оны улсын аварга, ОУМО-ын мөнгө, хүрэл медальтан).
 
 Гишүүнчлэл: 6 сар, 50 000₮. Төлбөр төлмөгц сургалтын клубт автоматаар элсэнэ.
+Нэг сургуулиас 5 ба түүнээс дээш сурагч хамт бүртгүүлбэл 40 000₮, 10-аас дээш бол 35 000₮ — сургуулийнхаа удирдлага, багшаас асуугаарай.
 
 Танилцуулга видео (2 минут):
 {video}
@@ -84,30 +87,72 @@ BODY = """Сайн байна уу, {name}!
 """
 
 
-PROVINCE_LOG_GLOB = 'training_province_*.csv'
-PROVINCE_SUBJECT = 'Аймаг, дүүргийн олимпиадад бэлтгэх сургалт — {province}'
-PROVINCE_BODY = """Сайн байна уу?
+PACKAGE = """Сургуулийн багц (шалгарсан болон бусад сурагчдыг хамт тоолно):
+- 1–4 сурагч: 50 000₮ / сурагч
+- 5–9 сурагч: 40 000₮ / сурагч
+- 10 ба түүнээс дээш: 35 000₮ / сурагч"""
 
-ММО-63-ын II даваанд (2027 оны 1 дүгээр сарын 14) эрх авсан сурагчид — {province}: C ангилалд {c}, D ангилалд {d}.
-
-Эдгээр сурагчдад зориулж «Олимпиадын бэлтгэл» онлайн сургалт эхэлж байна:
-- 1 дүгээр сарын 14 хүртэл өмнөх жилүүдийн II давааны бодлогын анализ.
-- Түүнээс цааш хөтөлбөрийн дагуу 34 хичээл, 7 хоногт 2 хичээл.
-- 7 хоног бүр багштай онлайн уулзалт.
+COURSE = """- 1 дүгээр сарын 14 хүртэл өмнөх жилүүдийн II давааны бодлогын анализ.
+- Түүнээс цааш хөтөлбөрийн дагуу 34 хичээл, 7 хоногт 2 хичээл: тооны онол, алгебр, геометр, комбинаторикийн үндэс, олимпиадын бодлого бодох арга.
+- Бие даан бодох бодлого, гэрийн даалгавар, шалгах тест. Самбарын хичээлийг хүссэн үедээ дахин үзэж болно.
+- 7 хоног бүр багштай онлайн уулзалт (бичлэгийг хадгална).
 - Багш: Б. Батбаясгалан (Математикийн олимпиадын хороо), С. Манлай (2026 оны улсын аварга, ОУМО-ын мөнгө, хүрэл медальтан).
-- Гишүүнчлэл: 6 сар, 50 000₮.
+- Хугацаа: 6 сар."""
+
+ORG = {
+    'province': {
+        'log': 'training_province_*.csv', 'prefix': 'training_province',
+        'subject': 'Олимпиадын бэлтгэл сургалт — {target} (мэргэжилтэнд)',
+        'body': """Сайн байна уу?
+
+ММО-63-ын II даваанд (2027 оны 1 дүгээр сарын 14) {target}: C (5–6-р анги) ангилалд {c}, D (7–8-р анги) ангилалд {d} сурагч эрх авлаа.
+
+Эдгээр сурагчдад, мөн олимпиадад бэлтгэх хүсэлтэй бусад сурагчдад зориулсан «Олимпиадын бэлтгэл» онлайн сургалт эхэлж байна:
+{course}
+
+{package}
+
+Сургуулиуд сурагчдынхаа жагсаалтыг (mmo.mn ID эсвэл нэр, анги) энэ хаягаар ирүүлбэл нэхэмжлэх илгээж, төлбөр орсны дараа сурагчдыг сургалтад элсүүлнэ. Харьяа сургуулиудын удирдлагад бид тус тусад нь мэдээлэл илгээж байна.
 
 Танилцуулга видео (2 минут):
 {video}
 
-Бүртгүүлэх:
-{product}
-
-Энэ мэдээллийг харьяа сургуулиуд, математикийн багш нартаа түгээж өгвөл бид их баярлах болно.
+Сургууль, математикийн багш нартаа энэ мэдээллийг түгээж өгвөл бид их баярлах болно. Асуулт байвал энэ имэйлд хариу бичээрэй.
 
 Хүндэтгэсэн,
 Б. Батбаясгалан
-"""
+""",
+    },
+    'school': {
+        'log': 'training_school_*.csv', 'prefix': 'training_school',
+        'subject': 'Олимпиадын бэлтгэл сургалт — {target}',
+        'body': """Сайн байна уу?
+
+ММО-63-ын II даваанд (аймаг, дүүргийн олимпиад, 2027 оны 1 дүгээр сарын 14) танай сургуулиас ({target}) C, D ангилалд дараах {n} сурагч эрх авсанд баяр хүргэе:
+{students}
+
+Аймаг, дүүргийн олимпиадад бэлтгэх «Олимпиадын бэлтгэл» онлайн сургалт эхэлж байна. Сургалт эрх авсан сурагчдаас гадна олимпиадад бэлтгэх хүсэлтэй бусад сурагчдад ч нээлттэй.
+{course}
+
+{package}
+
+Сургуулиараа бүртгүүлэх:
+1. Сурагчдын жагсаалтыг (mmo.mn ID эсвэл овог нэр, анги) энэ имэйлд хариу болгон ирүүлнэ.
+2. Бид сурагчдын тоогоор нэхэмжлэх илгээнэ.
+3. Төлбөр орсны дараа сурагч бүрийг сургалтад элсүүлж, нэвтрэх зааврыг илгээнэ (mmo.mn-ийн бүртгэлээрээ нэвтэрнэ).
+
+Сурагч ганцаараа бүртгүүлэх бол: {product}
+
+Танилцуулга видео (2 минут):
+{video}
+
+Асуулт байвал энэ имэйлд хариу бичээрэй.
+
+Хүндэтгэсэн,
+Б. Батбаясгалан
+""",
+    },
+}
 
 
 class Command(BaseCommand):
@@ -124,6 +169,7 @@ class Command(BaseCommand):
         parser.add_argument('--rate', type=float, default=5, help='Секундэд илгээх дээд тоо')
         parser.add_argument('--show', type=int, default=1, help='Урьдчилан харах жишээний тоо')
         parser.add_argument('--provinces', action='store_true', help='Аймаг/дүүргийн мэргэжилтнүүдэд илгээнэ')
+        parser.add_argument('--schools', action='store_true', help='Сургуулийн удирдлагад илгээнэ')
 
     # -------------------------------------------------------------- audience
 
@@ -196,8 +242,8 @@ class Command(BaseCommand):
     # ---------------------------------------------------------------- output
 
     def handle(self, *args, **opts):
-        if opts['provinces']:
-            return self._handle_provinces(opts)
+        if opts['provinces'] or opts['schools']:
+            return self._handle_org('province' if opts['provinces'] else 'school', opts)
         rows, stats = self._audience(opts)
         seg_count = Counter(r[0] for r in rows)
         self.stdout.write(self.style.MIGRATE_HEADING(
@@ -265,53 +311,81 @@ class Command(BaseCommand):
                 time.sleep(interval)
         self.stdout.write(self.style.SUCCESS(f'Илгээсэн: {sent}, алдаа: {failed}. Лог: {log_path}'))
 
-    # ------------------------------------------------------------ provinces
+    # ------------------------------------------------- provinces / schools
 
-    def _province_messages(self):
-        counts = Counter()
-        for gname, cat in GROUPS.items():
-            for pid in User.objects.filter(groups__name=gname, is_active=True).values_list('data__province_id', flat=True):
-                if pid:
-                    counts[(pid, cat[0])] += 1
-        sent = set()
-        for path in glob.glob(os.path.join(self._log_dir(), PROVINCE_LOG_GLOB)):
-            with open(path, newline='', encoding='utf-8-sig') as f:
-                sent |= {(norm_email(r['email']), r['province_id']) for r in csv.DictReader(f) if r['status'] == 'sent'}
-        blocked = blocked_emails() | campaign_blocked_emails()
+    def _qualified(self):
+        """[(user, category_letter)] — C, D-д эрх авсан идэвхтэй сурагчид."""
         out = []
-        for p in Province.objects.order_by('id'):
-            c, d = counts[(p.id, 'C')], counts[(p.id, 'D')]
-            if not (c or d):
-                continue
-            for u in sorted(province_admins(p, blocked), key=lambda u: u.pk):
-                e = norm_email(u.email)
-                if (e, str(p.id)) in sent:
-                    continue
-                body = PROVINCE_BODY.format(name=display_name(u), province=p.name, c=c, d=d,
-                                            video=VIDEO_URL, product=PRODUCT_URL)
-                out.append({'email': e, 'province_id': p.id, 'subject': PROVINCE_SUBJECT.format(province=p.name),
-                            'body': body})
-        # нэг хаяг нэг аймагт нэг л удаа
-        uniq = {}
-        for m in out:
-            uniq.setdefault((m['email'], m['province_id']), m)
-        return list(uniq.values())
+        for gname, cat in GROUPS.items():
+            for u in (User.objects.filter(groups__name=gname, is_active=True)
+                      .select_related('data').order_by('last_name', 'first_name')):
+                out.append((u, cat[0]))
+        return out
 
-    def _province_email(self, m, to, subject=None):
+    def _org_messages(self, kind):
+        cfg = ORG[kind]
+        sent = set()
+        for path in glob.glob(os.path.join(self._log_dir(), cfg['log'])):
+            with open(path, newline='', encoding='utf-8-sig') as f:
+                sent |= {(norm_email(r['email']), r['target_id']) for r in csv.DictReader(f) if r['status'] == 'sent'}
+        blocked = blocked_emails() | campaign_blocked_emails()
+        by_target = defaultdict(list)
+        for u, cat in self._qualified():
+            m = getattr(u, 'data', None)
+            tid = (m.province_id if kind == 'province' else m.school_id) if m else None
+            if tid:
+                by_target[tid].append((u, cat))
+        base = {'course': COURSE, 'package': PACKAGE, 'video': VIDEO_URL, 'product': PRODUCT_URL}
+        out, missing = [], []
+        if kind == 'province':
+            for p in Province.objects.filter(id__in=by_target).order_by('id'):
+                lst = by_target[p.id]
+                ctx = {**base, 'target': p.name, 'c': sum(c == 'C' for _u, c in lst), 'd': sum(c == 'D' for _u, c in lst)}
+                admins = sorted(province_admins(p, blocked), key=lambda u: u.pk)
+                if not admins:
+                    missing.append(p.name)
+                for a in admins:
+                    out.append((norm_email(a.email), p.id, p.name, ctx))
+        else:
+            for sch in School.objects.filter(id__in=by_target).select_related('manager', 'user').order_by('id'):
+                lst = by_target[sch.id]
+                to = None
+                for cand in (sch.manager, sch.user):  # удирдлага; хүрэхгүй бол бүртгэгч багш
+                    e = norm_email(cand.email) if cand and cand.email else ''
+                    if e and e not in blocked and email_problem(cand, blocked) is None:
+                        to = e
+                        break
+                if not to:
+                    missing.append(sch.name)
+                    continue
+                students = '\n'.join(f'- {display_name(u)} ({c}, ID {u.pk})' for u, c in lst)
+                out.append((to, sch.id, sch.name, {**base, 'target': sch.name, 'n': len(lst), 'students': students}))
+        msgs = []
+        for e, tid, name, ctx in out:
+            if (e, str(tid)) in sent or any(m['email'] == e and m['target_id'] == tid for m in msgs):
+                continue
+            msgs.append({'email': e, 'target_id': tid, 'subject': cfg['subject'].format(target=name),
+                         'body': cfg['body'].format(**ctx)})
+        return msgs, missing
+
+    def _org_email(self, m, to, subject=None):
         msg = EmailMultiAlternatives(subject=subject or m['subject'], body=m['body'],
                                      from_email=f'Б. Батбаясгалан <{FROM_EMAIL}>', to=[to], reply_to=[FROM_EMAIL])
         msg.attach_alternative(text_to_html(m['body']), 'text/html')
         return msg
 
-    def _handle_provinces(self, opts):
-        msgs = self._province_messages()
+    def _handle_org(self, kind, opts):
+        msgs, missing = self._org_messages(kind)
         self.stdout.write(self.style.MIGRATE_HEADING(
-            f'Мэргэжилтнүүдэд: {len(msgs)} имэйл, {len({m["email"] for m in msgs})} хаяг, '
-            f'{len({m["province_id"] for m in msgs})} аймаг/дүүрэг'))
+            f'{kind}: {len(msgs)} имэйл, {len({m["email"] for m in msgs})} хаяг, '
+            f'{len({m["target_id"] for m in msgs})} {"аймаг/дүүрэг" if kind == "province" else "сургууль"}; '
+            f'хаяг олдоогүй: {len(missing)}'))
+        if opts['limit']:
+            msgs = msgs[:opts['limit']]
         if opts['test_email']:
-            if msgs:
-                self._province_email(msgs[0], opts['test_email'], '[ТЕСТ] ' + msgs[0]['subject']).send()
-                self.stdout.write(self.style.SUCCESS(f'Тест → {opts["test_email"]}. Лог бичигдээгүй.'))
+            for m in msgs[:opts['show']]:
+                self._org_email(m, opts['test_email'], '[ТЕСТ] ' + m['subject']).send()
+                self.stdout.write(self.style.SUCCESS(f'Тест ({m["subject"]}) → {opts["test_email"]}. Лог бичигдээгүй.'))
             return
         if not opts['send']:
             for m in msgs[:opts['show']]:
@@ -320,24 +394,25 @@ class Command(BaseCommand):
             return
         if not opts['yes'] and input(f'{len(msgs)} имэйл илгээх үү? [yes/no]: ').strip().lower() != 'yes':
             return
-        log_path = os.path.join(self._log_dir(), f'training_province_{timezone.localtime():%Y%m%d_%H%M%S}.csv')
+        log_path = os.path.join(self._log_dir(), f'{ORG[kind]["prefix"]}_{timezone.localtime():%Y%m%d_%H%M%S}.csv')
         connection = get_connection()
+        interval = 1 / opts['rate'] if opts['rate'] > 0 else 0
         sent = failed = 0
         with open(log_path, 'w', newline='', encoding='utf-8') as f:
             log = csv.writer(f)
-            log.writerow(['email', 'province_id', 'status', 'message_id', 'error', 'time'])
+            log.writerow(['email', 'target_id', 'status', 'message_id', 'error', 'time'])
             for m in msgs:
-                msg = self._province_email(m, m['email'])
+                msg = self._org_email(m, m['email'])
                 msg.connection = connection
                 try:
                     msg.send()
                     status = getattr(msg, 'anymail_status', None)
-                    log.writerow([m['email'], m['province_id'], 'sent', getattr(status, 'message_id', '') or '', '',
+                    log.writerow([m['email'], m['target_id'], 'sent', getattr(status, 'message_id', '') or '', '',
                                   timezone.now().isoformat()])
                     sent += 1
                 except Exception as exc:
-                    log.writerow([m['email'], m['province_id'], 'failed', '', str(exc)[:300], timezone.now().isoformat()])
+                    log.writerow([m['email'], m['target_id'], 'failed', '', str(exc)[:300], timezone.now().isoformat()])
                     failed += 1
                 f.flush()
-                time.sleep(0.3)
+                time.sleep(interval)
         self.stdout.write(self.style.SUCCESS(f'Илгээсэн: {sent}, алдаа: {failed}. Лог: {log_path}'))
