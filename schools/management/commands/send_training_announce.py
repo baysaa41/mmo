@@ -54,6 +54,8 @@ ACTIVE_SINCE = timezone.make_aware(datetime(2026, 9, 1))
 SEGMENTS = ('interested', 'active', 'rest')
 UTM = 'utm_source=mmo_email&utm_campaign=olymp_prep'
 PRODUCT_URL = f'https://mathminds.club/products/f5a2cd46-3699-4c29-9667-55b204f01eac?{UTM}'
+PROGRAM_PDF = os.path.expanduser('~/projects/olympiad-prep/hutulbur.pdf')
+PROGRAM_NAME = 'MathMinds_olimpiadyn_beltgel_hutulbur.pdf'
 VIDEO_URL = f'https://board.mathminds.club/?lesson=promo/week02&watch=1&{UTM}'
 
 BODY = """Сайн байна уу, {name}!
@@ -73,6 +75,8 @@ BODY = """Сайн байна уу, {name}!
 Хэрэв та өөрөө бүртгүүлсний дараа сургууль тань багцын хөнгөлөлтөд хамрагдвал танд цахим ном зэрэг өөр урамшуулал олгоно.
 
 Сургалтын зорилго нь олимпиадад бэлтгэх боломжийг бүх сурагчдад тэгш, хүртээмжтэй болгох юм. Төлбөр төлөх боломжгүй сурагчийг анги удирдсан багш эсвэл сургуулийн тодорхойлолтын дагуу төлбөрөөс чөлөөлөх боломжтой. Тодорхойлолтыг baysa@mmo.mn хаягаар ирүүлнэ.
+
+Хөтөлбөрийг хавсралт PDF-ээс үзнэ үү.
 
 Танилцуулга видео (2 минут):
 {video}
@@ -119,6 +123,8 @@ ORG = {
 
 Сургуулиуд сурагчдынхаа жагсаалтыг (mmo.mn ID эсвэл нэр, анги) энэ хаягаар ирүүлбэл нэхэмжлэх илгээж, төлбөр орсны дараа сурагчдыг сургалтад элсүүлнэ. Харьяа сургуулиудын удирдлагад бид тус тусад нь мэдээлэл илгээж байна.
 
+Хөтөлбөрийг хавсралт PDF-ээс үзнэ үү.
+
 Танилцуулга видео (2 минут):
 {video}
 
@@ -148,6 +154,8 @@ ORG = {
 
 Сурагч ганцаараа бүртгүүлэх бол: {product}
 
+Хөтөлбөрийг хавсралт PDF-ээс үзнэ үү.
+
 Танилцуулга видео (2 минут):
 {video}
 
@@ -158,6 +166,12 @@ ORG = {
 """,
     },
 }
+
+
+def attach_program(msg):
+    with open(PROGRAM_PDF, 'rb') as f:
+        msg.attach(PROGRAM_NAME, f.read(), 'application/pdf')
+    return msg
 
 
 class Command(BaseCommand):
@@ -242,7 +256,7 @@ class Command(BaseCommand):
             subject=subject, body=body, from_email=f'Б. Батбаясгалан <{FROM_EMAIL}>', to=[to], reply_to=[FROM_EMAIL],
             headers={'List-Unsubscribe': f'<{unsubscribe}>', 'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click'})
         msg.attach_alternative(text_to_html(body), 'text/html')
-        return msg
+        return attach_program(msg)
 
     # ---------------------------------------------------------------- output
 
@@ -377,7 +391,7 @@ class Command(BaseCommand):
         msg = EmailMultiAlternatives(subject=subject or m['subject'], body=m['body'],
                                      from_email=f'Б. Батбаясгалан <{FROM_EMAIL}>', to=[to], reply_to=[FROM_EMAIL])
         msg.attach_alternative(text_to_html(m['body']), 'text/html')
-        return msg
+        return attach_program(msg)
 
     def _handle_org(self, kind, opts):
         msgs, missing = self._org_messages(kind)
