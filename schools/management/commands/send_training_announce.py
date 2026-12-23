@@ -174,6 +174,37 @@ ORG = {
 }
 
 
+SHARED_LOG = 'training_shared_*.csv'
+SHARED_BODY = """Сайн байна уу?
+
+Энэ имэйл хаягаар mmo.mn-д бүртгэлтэй дараах {who} ММО-63-ын II даваанд (аймаг, дүүргийн олимпиад, 2027 оны 1 дүгээр сарын 14) эрх авсанд баяр хүргэе:
+{students}
+
+Аймаг, дүүргийн олимпиадад шалгарсан сурагчдад зориулсан «Олимпиадын бэлтгэл» онлайн сургалт эхэлж байна:
+{course}
+
+{package}
+
+Бүртгүүлэх: сурагч бүр mathminds.club-д mmo.mn-ийн өөрийн бүртгэлээрээ нэвтэрч, эсвэл өөр имэйлээр шинээр бүртгүүлнэ:
+{product}
+Олон сурагчийг хамт бүртгүүлэх бол сурагчдын нэрсийг энэ имэйлд хариу болгон ирүүлбэл нэхэмжлэх илгээж, төлбөр орсны дараа сургалтад элсүүлнэ.
+QPay-ээр төлөхөд хүндрэлтэй бол энэ имэйлд хариу бичих эсвэл 96660036 утсаар холбогдоорой.
+
+Хөтөлбөрийг хавсралт PDF-ээс үзнэ үү.
+
+Танилцуулга видео (2 минут):
+{video}
+
+Асуулт байвал энэ имэйлд хариу бичих эсвэл 96660036 утсаар холбогдоорой.
+
+Хүндэтгэсэн,
+Б. Батбаясгалан
+
+---
+Ийм мэдээлэл авахыг хүсэхгүй бол: {unsubscribe}
+"""
+
+
 def attach_program(msg):
     with open(PROGRAM_PDF, 'rb') as f:
         msg.attach(PROGRAM_NAME, f.read(), 'application/pdf')
@@ -195,6 +226,8 @@ class Command(BaseCommand):
         parser.add_argument('--show', type=int, default=1, help='Урьдчилан харах жишээний тоо')
         parser.add_argument('--provinces', action='store_true', help='Аймаг/дүүргийн мэргэжилтнүүдэд илгээнэ')
         parser.add_argument('--schools', action='store_true', help='Сургуулийн удирдлагад илгээнэ')
+        parser.add_argument('--shared', action='store_true',
+                            help='Олон аккаунттай (хуваалцсан) хаягт: хаяг бүрт нэг имэйл, эрх авсан сурагчдын нэрсээр')
 
     # -------------------------------------------------------------- audience
 
@@ -267,6 +300,8 @@ class Command(BaseCommand):
     # ---------------------------------------------------------------- output
 
     def handle(self, *args, **opts):
+        if opts['shared']:
+            return self._handle_shared(opts)
         if opts['provinces'] or opts['schools']:
             return self._handle_org('province' if opts['provinces'] else 'school', opts)
         rows, stats = self._audience(opts)
@@ -438,5 +473,113 @@ class Command(BaseCommand):
                     log.writerow([m['email'], m['target_id'], 'failed', '', str(exc)[:300], timezone.now().isoformat()])
                     failed += 1
                 f.flush()
+                time.sleep(interval)
+        self.stdout.write(self.style.SUCCESS(f'Илгээсэн: {sent}, алдаа: {failed}. Лог: {log_path}'))
+
+    # ------------------------------------------------------ shared addresses
+
+    def _shared_messages(self, opts):
+        """Нэг имэйлийг олон аккаунт хуваалцдаг хаяг бүрт нэг имэйл — тухайн хаягийн C/D эрх авсан сурагчдын жагсаалттай.
+        Хасна: хар жагсаалт, unsubscribe, аль хэдийн training_announce/school/province/shared имэйл авсан хаяг,
+        wants_mathminds=False сурагч."""
+        from emails.models import EmailUnsubscribe
+        excluded = campaign_blocked_emails(with_ses=not opts['no_ses'])
+        excluded |= {norm_email(e) for e in EmailUnsubscribe.objects.values_list('email', flat=True)}
+        for pattern in (LOG_GLOB, SHARED_LOG, ORG['school']['log'], ORG['province']['log']):
+            for path in glob.glob(os.path.join(self._log_dir(), pattern)):
+                with open(path, newline='', encoding='utf-8-sig') as f:
+                    excluded |= {norm_email(r['email']) for r in csv.DictReader(f) if r['status'] == 'sent'}
+        per_email = dict(User.objects.filter(is_active=True).exclude(email='').annotate(e=Lower('email'))
+                         .values('e').annotate(n=Count('id')).values_list('e', 'n'))
+        by_email = defaultdict(dict)
+        stats = Counter()
+        for gname, category in GROUPS.items():
+            for u in (User.objects.filter(groups__name=gname, is_active=True)
+                      .select_related('data', 'data__school').order_by('last_name', 'first_name')):
+                e = norm_email(u.email or '')
+                if not e or '@' not in e or e.endswith('@mmo.mn') or per_email.get(e, 0) == 1:
+                    continue
+                m = getattr(u, 'data', None)
+                if e in excluded:
+                    stats['excluded_students'] += 1
+                elif m is not None and m.wants_mathminds is False:
+                    stats['opted_out'] += 1
+                else:
+                    by_email[e].setdefault(u.pk, (u, category))
+        msgs = []
+        for e, studs in by_email.items():
+            lst = list(studs.values())
+            lines = []
+            for u, cat in lst:
+                m = getattr(u, 'data', None)
+                school = getattr(getattr(m, 'school', None), 'name', '') if m else ''
+                grade = cat[2:].strip('() ')
+                lines.append(f'- {display_name(u)} (mmo.mn ID {u.pk}, {cat[0]} ангилал: {grade}' +
+                             (f', {school})' if school else ')'))
+            warm = any((u.last_login and u.last_login >= ACTIVE_SINCE) or
+                       (getattr(u, 'data', None) is not None and (u.data.wants_mathminds or
+                        (u.data.last_activity and u.data.last_activity >= ACTIVE_SINCE))) for u, _c in lst)
+            msgs.append({'email': e, 'ids': [u.pk for u, _c in lst], 'warm': warm, 'accounts': per_email.get(e, 0),
+                         'who': 'сурагч' if len(lst) == 1 else f'{len(lst)} сурагч', 'students': '\n'.join(lines)})
+        msgs.sort(key=lambda m: (not m['warm'], m['accounts'], m['email']))
+        return msgs, stats
+
+    def _shared_email(self, m, to, token_uid, subject=SUBJECT):
+        site = settings.SITE_URL.rstrip('/')
+        unsubscribe = f'{site}{reverse("round1_unsubscribe", args=[links.token_for_uid(token_uid)])}'
+        body = SHARED_BODY.format(who=m['who'], students=m['students'], course=COURSE, package=PACKAGE,
+                                  product=PRODUCT_URL, video=VIDEO_URL, unsubscribe=unsubscribe)
+        return self._email(to, body, unsubscribe, subject), body
+
+    def _handle_shared(self, opts):
+        msgs, stats = self._shared_messages(opts)
+        self.stdout.write(self.style.MIGRATE_HEADING(
+            f'shared: {len(msgs)} хаяг, {sum(len(m["ids"]) for m in msgs)} сурагч '
+            f'(1 сурагчтай {sum(len(m["ids"]) == 1 for m in msgs)}, идэвхтэй {sum(m["warm"] for m in msgs)}); '
+            f'хассан: {dict(stats)}'))
+        if opts['limit']:
+            msgs = msgs[:opts['limit']]
+        if opts['test_email']:
+            own = links.accounts_for_email(opts['test_email']).first()
+            if not own:
+                raise CommandError(f'{opts["test_email"]} хаягтай идэвхтэй аккаунт алга.')
+            samples = [next((m for m in msgs if len(m['ids']) == 1), None),
+                       next((m for m in msgs if 2 <= len(m['ids']) <= 6), None)]
+            for m in filter(None, samples):
+                msg, _b = self._shared_email(m, opts['test_email'], own.pk, f'[ТЕСТ {len(m["ids"])}] {SUBJECT}')
+                msg.send()
+                self.stdout.write(self.style.SUCCESS(f'Тест ({m["email"]}, {len(m["ids"])} сурагч) → {opts["test_email"]}'))
+            return
+        if not opts['send']:
+            for m in msgs[:opts['show']]:
+                _msg, body = self._shared_email(m, m['email'], m['ids'][0])
+                self.stdout.write('=' * 72 + f'\nTo: {m["email"]}\n' + '-' * 72 + f'\n{body}')
+            self.stdout.write(self.style.WARNING('Юу ч илгээгээгүй.'))
+            return
+        if not opts['yes'] and input(f'{len(msgs)} имэйл илгээх үү? [yes/no]: ').strip().lower() != 'yes':
+            return
+        log_path = os.path.join(self._log_dir(), f'training_shared_{timezone.localtime():%Y%m%d_%H%M%S}.csv')
+        connection = get_connection()
+        interval = 1 / opts['rate'] if opts['rate'] > 0 else 0
+        sent = failed = 0
+        with open(log_path, 'w', newline='', encoding='utf-8') as f:
+            log = csv.writer(f)
+            log.writerow(['email', 'user_ids', 'status', 'message_id', 'error', 'time'])
+            for i, m in enumerate(msgs, 1):
+                msg, _b = self._shared_email(m, m['email'], m['ids'][0])
+                msg.connection = connection
+                ids = ' '.join(map(str, m['ids']))
+                try:
+                    msg.send()
+                    status = getattr(msg, 'anymail_status', None)
+                    log.writerow([m['email'], ids, 'sent', getattr(status, 'message_id', '') or '', '',
+                                  timezone.now().isoformat()])
+                    sent += 1
+                except Exception as exc:
+                    log.writerow([m['email'], ids, 'failed', '', str(exc)[:300], timezone.now().isoformat()])
+                    failed += 1
+                f.flush()
+                if i % 100 == 0:
+                    self.stdout.write(f'  {i}/{len(msgs)}...')
                 time.sleep(interval)
         self.stdout.write(self.style.SUCCESS(f'Илгээсэн: {sent}, алдаа: {failed}. Лог: {log_path}'))
