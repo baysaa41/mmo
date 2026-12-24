@@ -13,7 +13,7 @@ This is the **MMO (Math Minds Olympiad)** Django application - a comprehensive p
 ### Environment Setup
 ```bash
 # Activate virtual environment
-source /home/deploy/django/venv/bin/activate
+source /var/www/mmo/venv/bin/activate
 
 # Install dependencies
 pip install -r requirements.txt
@@ -22,7 +22,7 @@ pip install -r requirements.txt
 ### Running the Application
 ```bash
 # Run development server
-cd /home/deploy/django/mmo
+cd /var/www/mmo
 python manage.py runserver
 
 # Run with Gunicorn (production-like)
@@ -211,16 +211,11 @@ Templates use Django template language with `crispy_forms` (Bootstrap 4, per `CR
 
 **Development vs Production**:
 - `settings.py` currently has `DEBUG = False` and a real `ALLOWED_HOSTS` list checked in — this is the file used for the live site, not a dev template. Flip `DEBUG` locally as needed; don't assume the checked-in value is dev-safe.
-- Development settings hardcoded in `settings.py` (should use env vars in production)
 - Static files served by Django in DEBUG mode, otherwise use separate static file server
 
-**Security Warning**: The codebase contains hardcoded credentials in `settings.py`:
-- `SECRET_KEY`
-- `MMO_API_KEY`
-- AWS credentials
-- Database password
+**Secrets**: `SECRET_KEY`, `MMO_API_KEY`, the database password and AWS credentials are read from environment variables (`.env`, not in git). Never hardcode, print or commit them.
 
-These should be moved to environment variables for production deployment.
+**Deploying**: `/var/www/mmo` is the live working tree. After code changes the user runs `~/scripts/restart_mmo.sh` (check + restart gunicorn/celery/beat + site check); run it yourself only when the user asks for a restart. It ships everything in the working tree, including other sessions' changes, so check `git status` first.
 
 **Time Zone**: All timestamps use `Asia/Ulaanbaatar` timezone (UTC+8).
 
@@ -258,9 +253,9 @@ Note: the repo root also has several `test_*.py` and `check_*.py` files (e.g. `t
 
 ## File Locations
 
-- Main settings: `/home/deploy/django/mmo/mmo/settings.py`
-- URL routing: `/home/deploy/django/mmo/mmo/urls.py`
-- Celery config: `/home/deploy/django/mmo/mmo/celery.py`
-- LaTeX templates: `/home/deploy/django/mmo/templates/olympiad/*.tex`
+- Main settings: `/var/www/mmo/mmo/settings.py`
+- URL routing: `/var/www/mmo/mmo/urls.py`
+- Celery config: `/var/www/mmo/mmo/celery.py`
+- LaTeX templates: `/var/www/mmo/templates/olympiad/*.tex`
 - Management commands: `<app>/management/commands/*.py`
-- Logs: `/home/deploy/django/mmo/logs/`
+- Logs: `/var/www/mmo/logs/`
